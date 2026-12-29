@@ -2,6 +2,7 @@ use std::{time::*};
 
 use crate::fund::gpu::Gpu;
 
+#[derive(Clone, Debug)]
 pub struct Domain {
     pub user: User,
     pub solvers: Solvers,
@@ -9,6 +10,18 @@ pub struct Domain {
     pub gpu: Gpu,
     pub scheduler: FrameScheduler,
 }
+impl Domain {
+    pub fn new() -> Self {
+        let user = User::default();
+        let solvers = Solvers::default();
+        let ecs = Ecs::default();
+        let gpu = Gpu::default();
+        let scheduler = FrameScheduler::new();
+        Self { user, solvers, ecs, gpu, scheduler }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct FrameScheduler {
     pub user: FrameSchedulerElement,
     pub solvers: FrameSchedulerElement,
@@ -31,6 +44,8 @@ impl FrameScheduler {
         self.gpu.increment();
     }
 }
+
+#[derive(Clone, Debug)]
 pub struct FrameSchedulerElement {
     frames_since: usize,
     last_solve: Instant,
@@ -49,15 +64,18 @@ impl FrameSchedulerElement {
         self.frames_since = 0;
     }
 }
+
+#[derive(Default, Clone, Debug)]
 pub struct User {
 
 }
 
-
+#[derive(Default, Clone, Debug)]
 pub struct Solvers {
 
 }
 
+#[derive(Default, Clone, Debug)]
 pub struct Ecs {
 
 }

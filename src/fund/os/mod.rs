@@ -1,4 +1,4 @@
-use std::{default, sync};
+use std::{default, mem, sync, thread, time};
 
 use log::info;
 use winit::{
@@ -13,11 +13,29 @@ pub enum ProcessState {
     Woke(sync::Arc<Window>),
 }
 
+//not 100% on inverting this way but
+//i feel like we can have a fixed history
+//for events and crush em
 #[derive(Default, Clone, Debug)]
-pub struct ProcessPortal {
-    state: ProcessState,
+pub struct ProcessRequests {
+    pub redraw: bool,
 }
-impl ProcessPortal {
+
+#[derive(Clone, Debug)]
+pub struct ProcessPortal<F: FnMut() -> ()> {
+    frame: F, //todo, who does the framerate throttling?
+    //probs rename frame into more 'epsilon' name and assume becomes smallest possible dur
+    requests: ProcessRequests,
+    state: ProcessState,
+    last_frame: time::Instant
+}
+impl<F: FnMut() -> ()> ProcessPortal<F> {
+    pub fn new(frame: F) -> Self {
+        let requests = ProcessRequests::default();
+        let state = ProcessState::default();
+        let last_frame = time::Instant::now();
+        Self { frame, requests, state, last_frame }
+    }
     pub fn window_attributes() -> WindowAttributes {
         WindowAttributes::default()
             .with_title("atr-pips-2")
@@ -40,7 +58,7 @@ impl ProcessPortal {
         None
     }
 }
-impl winit::application::ApplicationHandler<ProcessState> for ProcessPortal {
+impl<F: FnMut() -> ()> winit::application::ApplicationHandler<ProcessState> for ProcessPortal<F> {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
         info!(".. resuming `ProcessPortal`");
 
@@ -54,6 +72,26 @@ impl winit::application::ApplicationHandler<ProcessState> for ProcessPortal {
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
     }
 
+    //we'll run our code 1:1 with each pump of the event queue,
+    //which implies "in theory" we can run other updates off-schedule of the presenter
+    fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        //ENTER-> we've finished pumping the event loop.
+        let _ = event_loop;
+        (self.frame)();
+
+
+        //EXIT-> throw us within ear-shot of the next frame so CPU can sleep.
+        //no point polling faster if we don't draw faster anyway
+        let now = time::Instant::now();
+        let busy_time = now - self.last_frame;
+        let sleep_time = time::Duration::from_secs_f32(1.0 / 60.0).saturating_sub(busy_time + time::Duration::from_millis(1));
+        if sleep_time > time::Duration::ZERO {
+            thread::sleep(sleep_time);
+        }
+        self.last_frame = time::Instant::now();
+        
+    }
+
     fn window_event(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
@@ -61,10 +99,17 @@ impl winit::application::ApplicationHandler<ProcessState> for ProcessPortal {
         event: winit::event::WindowEvent,
     ) {
         match event {
+            winit::event::WindowEvent::CloseRequested => {
+                event_loop.exit();
+            }
+            winit::event::WindowEvent::RedrawRequested => {
+                self.requests.redraw = true;
+            }
+
             winit::event::WindowEvent::ActivationTokenDone { serial, token } => {}
             winit::event::WindowEvent::Resized(physical_size) => {}
             winit::event::WindowEvent::Moved(physical_position) => {}
-            winit::event::WindowEvent::CloseRequested => {}
+
             winit::event::WindowEvent::Destroyed => {}
             winit::event::WindowEvent::DroppedFile(path_buf) => {}
             winit::event::WindowEvent::HoveredFile(path_buf) => {}
@@ -126,7 +171,6 @@ impl winit::application::ApplicationHandler<ProcessState> for ProcessPortal {
             } => {}
             winit::event::WindowEvent::ThemeChanged(theme) => {}
             winit::event::WindowEvent::Occluded(_) => {}
-            winit::event::WindowEvent::RedrawRequested => {}
         }
     }
 
@@ -140,7 +184,10 @@ impl winit::application::ApplicationHandler<ProcessState> for ProcessPortal {
     }
 
     fn user_event(&mut self, event_loop: &winit::event_loop::ActiveEventLoop, event: ProcessState) {
-        let _ = (event_loop, event);
+        let _ = (event_loop);
+        let old_state = mem::replace(&mut self.state, event);
+        //just being explicit here, consider old window handles
+        drop(old_state);
     }
 
     fn device_event(
@@ -150,10 +197,6 @@ impl winit::application::ApplicationHandler<ProcessState> for ProcessPortal {
         event: winit::event::DeviceEvent,
     ) {
         let _ = (event_loop, device_id, event);
-    }
-
-    fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        let _ = event_loop;
     }
 
     fn suspended(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {

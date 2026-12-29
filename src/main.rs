@@ -1,11 +1,17 @@
+use std::{
+    sync::Condvar,
+    thread,
+    time::{Duration, Instant},
+};
+
 use winit::event_loop;
 
-use crate::fund::os::ProcessPortal;
+use crate::fund::{domain::Domain, os::ProcessPortal};
 
+mod demo;
 #[allow(dead_code)]
 #[allow(unused)]
 mod fund;
-mod demo;
 
 fn main() {
     println!(".. opening User");
@@ -15,9 +21,14 @@ fn main() {
     let loop_proxy = event_loop.create_proxy();
 
     let os_handle = event_loop.owned_display_handle();
-    
-    let mut user_handle = ProcessPortal::default();
+
+    let mut domain = Domain::new();
+
+    let mut i = 0;
+    let mut user_handle = ProcessPortal::new(move || {
+        i += 1;
+        println!("wait {i:?}");
+    });
 
     event_loop.run_app(&mut user_handle).unwrap();
-
 }
