@@ -1,4 +1,7 @@
-use std::{time::*};
+use std::{default, time::*};
+
+use wgpu::InstanceDescriptor;
+use winit::event_loop::{self, ActiveEventLoop};
 
 use crate::fund::gpu::Gpu;
 
@@ -7,7 +10,7 @@ pub struct Domain {
     pub user: User,
     pub solvers: Solvers,
     pub ecs: Ecs,
-    pub gpu: Gpu,
+    pub gpu: Option<Gpu>,
     pub scheduler: FrameScheduler,
 }
 impl Domain {
@@ -15,7 +18,7 @@ impl Domain {
         let user = User::default();
         let solvers = Solvers::default();
         let ecs = Ecs::default();
-        let gpu = Gpu::default();
+        let gpu = None;
         let scheduler = FrameScheduler::new();
         Self { user, solvers, ecs, gpu, scheduler }
     }
@@ -81,7 +84,7 @@ pub struct Ecs {
 }
 
 pub struct EcsFrame<'frame> {
-    domain: &'frame Domain,
+    domain: &'frame mut Domain,
 }
 impl<'frame> EcsFrame<'frame> {
     pub fn new(domain: &'frame mut Domain) -> Self {
@@ -92,7 +95,7 @@ impl<'frame> EcsFrame<'frame> {
     }
 }
 pub struct SolversFrame<'frame> {
-    domain: &'frame Domain,
+    domain: &'frame mut Domain,
 }
 impl<'frame> SolversFrame<'frame> {
     pub fn new(domain: &'frame mut Domain) -> Self {
@@ -103,7 +106,7 @@ impl<'frame> SolversFrame<'frame> {
     }
 }
 pub struct UserFrame<'frame> {
-    domain: &'frame Domain,
+    domain: &'frame mut Domain,
 }
 impl<'frame> UserFrame<'frame> {
     pub fn new(domain: &'frame mut Domain) -> Self {
@@ -114,35 +117,50 @@ impl<'frame> UserFrame<'frame> {
     }
 }
 pub struct GpuFrame<'frame> {
-    domain: &'frame Domain,
+    domain: &'frame mut Domain,
 }
 impl<'frame> GpuFrame<'frame> {
     pub fn new(domain: &'frame mut Domain) -> Self {
         Self { domain }
     }
-    pub fn solve(self) -> () {
+    pub fn solve(self, event_loop: &ActiveEventLoop) -> () {
+        let domain = self.domain;
+        let gpu = domain.gpu.get_or_try_insert_with(|| {
+            let heaped = Box::new(event_loop.owned_display_handle());
+            let desc = InstanceDescriptor { 
+                ..InstanceDescriptor::new_with_display_handle(heaped) 
+            };
+            
+            Some(Gpu { 
 
+            })
+        });
     }
 }
 
 impl Domain {
-    pub fn solve_frame(&mut self) -> () {
+    pub fn solve_frame(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) -> () {
         //naive solve everything every repaint
-        if true || self.scheduler.ecs.frames_since >= 1 {
+        if self.scheduler.ecs.frames_since >= 1 {
             let frame = EcsFrame::new(self);
             frame.solve();
+            self.scheduler.ecs.reset_now();
         }
-        if true || self.scheduler.ecs.frames_since >= 1 {
+        if self.scheduler.solvers.frames_since >= 1 {
             let frame = SolversFrame::new(self);
             frame.solve();
+            self.scheduler.ecs.reset_now();
         }
-        if true || self.scheduler.ecs.frames_since >= 1 {
+        if self.scheduler.gpu.frames_since >= 1 {
             let frame = GpuFrame::new(self);
-            frame.solve();
+            frame.solve(event_loop);
+            self.scheduler.ecs.reset_now();
         }
-        if true || self.scheduler.ecs.frames_since >= 1 {
+        if self.scheduler.user.frames_since >= 1 {
             let frame = UserFrame::new(self);
             frame.solve();
+            self.scheduler.ecs.reset_now();
         }
+        self.scheduler.increment();
     }
 }
