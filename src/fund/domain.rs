@@ -146,7 +146,7 @@ impl<'frame> GpuFrame<'frame> {
 }
 
 impl Domain {
-    pub async fn solve_frame(&mut self, gpu: &mut GpuView<'_>, event_loop: &winit::event_loop::ActiveEventLoop) -> () {
+    pub fn solve_frame(&mut self, gpu: &mut GpuView<'_>, event_loop: &winit::event_loop::ActiveEventLoop) -> () {
         //naive solve everything every repaint
         if self.scheduler.ecs.frames_since >= 1 {
             let frame = EcsFrame::new(self);

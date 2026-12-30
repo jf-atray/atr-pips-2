@@ -6,7 +6,7 @@ use std::{
 
 use log::info;
 use wgpu::{
-    Adapter, Device, Instance, InstanceDescriptor, RequestAdapterError, RequestAdapterOptions, RequestAdapterOptionsBase, RequestDeviceError, Surface, SurfaceTarget,
+    Adapter, Device, DeviceDescriptor, Instance, InstanceDescriptor, Queue, RequestAdapterError, RequestAdapterOptions, RequestAdapterOptionsBase, RequestDeviceError, Surface, SurfaceTarget,
 };
 use winit::{
     dpi,
@@ -23,7 +23,15 @@ pub enum ProcessState {
         sync::Arc<Window>,
         DisplayInformation,
         Instance,
-        std::pin::Pin<Box<dyn Future<Output = Result<(Adapter, Device), Result<RequestAdapterError,RequestDeviceError>>>>>,
+        std::pin::Pin<Box<dyn Future<Output = Result<Adapter, RequestAdapterError>>>>,
+        Surface<'static>,
+    ),
+    Devicing(
+        sync::Arc<Window>,
+        DisplayInformation,
+        Instance,
+        Adapter,
+        std::pin::Pin<Box<dyn Future<Output = Result<(Device, Queue), RequestDeviceError>>>>,
         Surface<'static>,
     ),
     Adapted(
@@ -49,14 +57,14 @@ pub struct DisplayInformation {
     monitor_framerate: time::Duration,
 }
 
-pub struct ProcessPortal<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> {
+pub struct ProcessPortal<F: FnMut(GpuView, &ActiveEventLoop) -> ()> {
     frame: F, //todo, who does the framerate throttling?
     //probs rename frame into more 'epsilon' name and assume becomes smallest possible dur
     state: ProcessState,
     last_frame: time::Instant,
     target_framerate: Option<time::Duration>, //comes down from the game's preference
 }
-impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
+impl<F: FnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
     pub fn new(frame: F) -> Self {
         let state = ProcessState::default();
         let last_frame = time::Instant::now();
@@ -74,6 +82,7 @@ impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
             .with_inner_size(dpi::LogicalSize::new(800, 600))
     }
     pub fn resume_boot(&mut self, event_loop: &ActiveEventLoop) -> () {
+        println!(".. resuming Boot");
         let window = event_loop.create_window(Self::window_attributes()).unwrap();
 
         let physical_size = window.inner_size();
@@ -93,9 +102,11 @@ impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
         let heap_window = sync::Arc::new(window);
 
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        
         self.state = ProcessState::Woke(heap_window, display)
     }
     pub fn resume_woke(&mut self, event_loop: &ActiveEventLoop) -> () {
+        println!(".. resuming Woke");
         let ProcessState::Woke(..) = self.state else {
             return;
         };
@@ -117,16 +128,13 @@ impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
             ..Default::default()
         };
         
-        let m = async move |i: Instance, o: RequestAdapterOptions| {
-            let adapter = (i.request_adapter(&o).await).map_err(|e| Ok(e)) ?;
-            let device = (adapter.request_device(todo!()).await).map_err(|e| Err(e)) ?;
-            Ok((adapter, device.0))
-        };
+        let m = instance.request_adapter(&options);
 
-        let tail = m(instance.clone(), options);
-        self.state = ProcessState::Adapting(window, info, instance, Box::pin(tail), surface);
+        
+        self.state = ProcessState::Adapting(window, info, instance, Box::pin(m), surface);
     }
     pub fn resume_adapting(&mut self, _event_loop: &ActiveEventLoop) -> () {
+        println!(".. resuming Adapting");
         let ProcessState::Adapting(_, _, _, a, ..) = &mut self.state else {
             return;
         };
@@ -139,33 +147,61 @@ impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
         let ProcessState::Adapting(w, ifn, is, _, s) = mem::take(&mut self.state) else {
             panic!()
         };
-        self.state = ProcessState::Adapted(w, ifn, is, adapter.unwrap(), s);
+
+        let adapter = adapter.unwrap();
+        let options = DeviceDescriptor {
+
+            ..Default::default()
+        };
+        let device = adapter.request_device(&options);
+        self.state = ProcessState::Devicing(w, ifn, is, adapter, Box::pin(device), s);
+    }
+    pub fn resume_devicing(&mut self, _event_loop: &ActiveEventLoop) -> () {
+        println!(".. resuming Devicing");
+        let ProcessState::Devicing(_, _, _, _, d, ..) = &mut self.state else {
+            return;
+        };
+        let waker = Waker::noop();
+        let mut ctx = Context::from_waker(waker);//todo, poll isn't polling it's blocking!!
+        let std::task::Poll::Ready(task) = d.as_mut().poll(&mut ctx) else {
+            return;
+        };
+
+        let ProcessState::Devicing(w, ifn, is, a, _, s) = mem::take(&mut self.state) else {
+            panic!()
+        };//i know very unholy.
+        self.state = ProcessState::Adapted(w, ifn, is, a, s, task.unwrap().0);
     }
     pub fn resume_adapted(&mut self, _event_loop: &ActiveEventLoop) -> () {}
 }
 
-impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()>
+impl<F: FnMut(GpuView, &ActiveEventLoop) -> ()>
     winit::application::ApplicationHandler<ProcessState> for ProcessPortal<F>
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        info!(".. resuming `ProcessPortal`");
+        println!(".. resuming `ProcessPortal`");
 
-        match self.state {
+        match self.state {//todo, RESUME only applies to the wnd hand, the rest of this state needs be
+            //async solved on its own time.
             ProcessState::Boot => self.resume_boot(event_loop),
             ProcessState::Woke(..) => self.resume_woke(event_loop),
             ProcessState::Adapting(..) => self.resume_adapting(event_loop),
+            ProcessState::Devicing(..) => self.resume_devicing(event_loop),
             ProcessState::Adapted(..) => self.resume_adapted(event_loop),
         }
+
+        
     }
 
     //we'll run our code 1:1 with each pump of the event queue,
     //which implies "in theory" we can run other updates off-schedule of the presenter
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         //ENTER-> we've finished pumping the event loop.
-
+        
         let ProcessState::Adapted(window, display, instance, adapter, surface, device) =
             &mut self.state
         else {
+            self.resumed(event_loop);//v naughty
             return;
         };
         let view = GpuView {
@@ -179,11 +215,14 @@ impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()>
         //we don't want to funnel the ASYNC through into the solver level when we just
         //want to check for future completion each poll.
 
+        
+
         let target_framerate = match &self.state {
             ProcessState::Boot => std::time::Duration::from_secs(1), //what to do on BOOT? cant eat CPU forever
             ProcessState::Woke(_, display_information, ..)
             | ProcessState::Adapting(_, display_information, ..)
-            | ProcessState::Adapted(_, display_information, ..) => {
+            | ProcessState::Adapted(_, display_information, ..) 
+            | ProcessState::Devicing(_, display_information, ..) => {
                 display_information.monitor_framerate
             }
         };
