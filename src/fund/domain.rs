@@ -1,9 +1,17 @@
 use std::{default, sync, time::*};
 
-use wgpu::{Instance, InstanceDescriptor, RequestAdapterOptions, Surface, SurfaceTarget};
-use winit::{event_loop::{self, ActiveEventLoop}, window::Window};
+use wgpu::{
+    Color, CommandEncoderDescriptor, CompositeAlphaMode, Instance, InstanceDescriptor, Operations, RenderPassColorAttachment, RenderPassDescriptor, RequestAdapterOptions, Surface, SurfaceColorSpace, SurfaceConfiguration, SurfaceTarget, TextureFormat, TextureUsages, TextureViewDescriptor,
+};
+use winit::{
+    event_loop::{self, ActiveEventLoop},
+    window::Window,
+};
 
-use crate::fund::{gpu::Gpu, os::{DisplayInformation, GpuView}};
+use crate::fund::{
+    gpu::Gpu,
+    os::{DisplayInformation, GpuView},
+};
 
 #[derive(Debug)]
 pub struct Domain {
@@ -124,10 +132,22 @@ impl<'frame> GpuFrame<'frame> {
         let domain = self.domain;
 
         domain.gpu.get_or_insert_with(|| {
-            Gpu { 
-            }
+            let render_format = TextureFormat::Bgra8Unorm.add_srgb_suffix();
+            log::info!("render format: {render_format:?}");
+            let config = SurfaceConfiguration {
+                width: 800,
+                height: 600,
+                present_mode: wgpu::PresentMode::Fifo,
+                format: render_format,
+                color_space: SurfaceColorSpace::Auto,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                alpha_mode: CompositeAlphaMode::Auto,
+                desired_maximum_frame_latency: 2,
+                view_formats: vec![render_format],
+            };
+            gpu.surface.configure(gpu.device, &config);
+            Gpu {}
         });
-
 
         let surface_texture = match gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(surface_texture) => surface_texture,
@@ -138,15 +158,48 @@ impl<'frame> GpuFrame<'frame> {
             wgpu::CurrentSurfaceTexture::Lost => return,
             wgpu::CurrentSurfaceTexture::Validation => return,
         };
+        
         //we this is just an Arc<> not bad
         //let queue = gpu.device.queue();
 
-        gpu.device.queue().present(surface_texture);
+        let cmd_opt = CommandEncoderDescriptor {
+            ..Default::default()
+        };
+        let mut cmd = gpu.device.create_command_encoder(&cmd_opt);
+
+        let surface_view_desc = TextureViewDescriptor {
+
+            ..Default::default()
+        };
+        let surface_view = surface_texture.texture.create_view(&surface_view_desc);
+        let render_desc = RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                ops: Operations {
+                    load: wgpu::LoadOp::Clear(Color::BLUE),
+                    store: wgpu::StoreOp::Store,
+                },
+                view: &surface_view,
+                depth_slice: None,
+                resolve_target: None,
+            })],
+            ..Default::default()
+        };
+        {
+            let pass = cmd.begin_render_pass(&render_desc);
+            drop(pass);
+        }
+
+        gpu.queue.submit([cmd.finish()]);
+        gpu.queue.present(surface_texture);
     }
 }
 
 impl Domain {
-    pub fn solve_frame(&mut self, gpu: &mut GpuView<'_>, event_loop: &winit::event_loop::ActiveEventLoop) -> () {
+    pub fn solve_frame(
+        &mut self,
+        gpu: &mut GpuView<'_>,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) -> () {
         //naive solve everything every repaint
         if self.scheduler.ecs.frames_since >= 1 {
             let frame = EcsFrame::new(self);
@@ -156,17 +209,17 @@ impl Domain {
         if self.scheduler.solvers.frames_since >= 1 {
             let frame = SolversFrame::new(self);
             frame.solve();
-            self.scheduler.ecs.reset_now();
+            self.scheduler.solvers.reset_now();
         }
         if self.scheduler.gpu.frames_since >= 1 {
             let frame = GpuFrame::new(self);
             frame.solve(gpu);
-            self.scheduler.ecs.reset_now();
+            self.scheduler.gpu.reset_now();
         }
         if self.scheduler.user.frames_since >= 1 {
             let frame = UserFrame::new(self);
             frame.solve();
-            self.scheduler.ecs.reset_now();
+            self.scheduler.user.reset_now();
         }
         self.scheduler.increment();
     }

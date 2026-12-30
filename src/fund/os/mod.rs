@@ -40,7 +40,8 @@ pub enum ProcessState {
         Instance,
         Adapter,
         Surface<'static>,
-        Device,
+        Device,//yes this is out of hand
+        Queue,
     ),
 }
 pub struct GpuView<'frame> {
@@ -49,6 +50,7 @@ pub struct GpuView<'frame> {
     pub adapter: &'frame mut Adapter,
     pub surface: &'frame mut Surface<'static>,
     pub device: &'frame mut Device,
+    pub queue: &'frame mut Queue,
 }
 
 #[derive(Default, Clone)]
@@ -170,7 +172,8 @@ impl<F: FnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
         let ProcessState::Devicing(w, ifn, is, a, _, s) = mem::take(&mut self.state) else {
             panic!()
         };//i know very unholy.
-        self.state = ProcessState::Adapted(w, ifn, is, a, s, task.unwrap().0);
+        let task = task.unwrap();
+        self.state = ProcessState::Adapted(w, ifn, is, a, s, task.0, task.1);
     }
     pub fn resume_adapted(&mut self, _event_loop: &ActiveEventLoop) -> () {}
 }
@@ -198,7 +201,7 @@ impl<F: FnMut(GpuView, &ActiveEventLoop) -> ()>
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         //ENTER-> we've finished pumping the event loop.
         
-        let ProcessState::Adapted(window, display, instance, adapter, surface, device) =
+        let ProcessState::Adapted(window, display, instance, adapter, surface, device, queue) =
             &mut self.state
         else {
             self.resumed(event_loop);//v naughty
@@ -210,6 +213,7 @@ impl<F: FnMut(GpuView, &ActiveEventLoop) -> ()>
             instance,
             surface,
             device,
+            queue
         };
         (self.frame)(view, event_loop); //ok YES make gpu sisters right now, because,
         //we don't want to funnel the ASYNC through into the solver level when we just

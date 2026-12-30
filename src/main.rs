@@ -32,7 +32,6 @@ fn main() {
     let mut user_handle = ProcessPortal::new(move |mut gpu, event_loop| {
 
         //for now pass it down but eventually should make domain/app neighbours in memory not dependent
-        println!("work");
         
         domain.solve_frame(&mut gpu, event_loop);
         
