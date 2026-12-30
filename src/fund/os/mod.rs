@@ -1,50 +1,68 @@
-use std::{default, mem, sync, thread, time};
-
-use log::info;
-use winit::{
-    dpi, event_loop::ActiveEventLoop, window::{Window, WindowAttributes},
+use std::{
+    default, mem, sync,
+    task::{Context, Waker},
+    thread, time,
 };
 
-#[derive(Default, Debug)]
+use log::info;
+use wgpu::{
+    Adapter, Device, Instance, InstanceDescriptor, RequestAdapterError, RequestAdapterOptions, RequestAdapterOptionsBase, RequestDeviceError, Surface, SurfaceTarget,
+};
+use winit::{
+    dpi,
+    event_loop::ActiveEventLoop,
+    window::{Window, WindowAttributes},
+};
+
+#[derive(Default)]
 pub enum ProcessState {
     #[default]
     Boot,
-    Woke(sync::Arc<Window>, DisplayInformation),
+    Woke(sync::Arc<Window>, DisplayInformation), //here, don't force all these and put ur invariant here
+    Adapting(
+        sync::Arc<Window>,
+        DisplayInformation,
+        Instance,
+        std::pin::Pin<Box<dyn Future<Output = Result<(Adapter, Device), Result<RequestAdapterError,RequestDeviceError>>>>>,
+        Surface<'static>,
+    ),
+    Adapted(
+        sync::Arc<Window>,
+        DisplayInformation,
+        Instance,
+        Adapter,
+        Surface<'static>,
+        Device,
+    ),
+}
+pub struct GpuView<'frame> {
+    pub display: &'frame mut DisplayInformation,
+    pub instance: &'frame mut Instance,
+    pub adapter: &'frame mut Adapter,
+    pub surface: &'frame mut Surface<'static>,
+    pub device: &'frame mut Device,
 }
 
-//not 100% on inverting this way but
-//i feel like we can have a fixed history
-//for events and crush em
-#[derive(Default, Clone, Debug)]
-pub struct ProcessRequests {
-    pub redraw: bool,
-}
-
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone)]
 pub struct DisplayInformation {
     physical_size: dpi::PhysicalSize<u32>,
     monitor_framerate: time::Duration,
 }
 
-#[derive(Debug)]
-pub struct ProcessPortal<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) -> ()> {
+pub struct ProcessPortal<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> {
     frame: F, //todo, who does the framerate throttling?
     //probs rename frame into more 'epsilon' name and assume becomes smallest possible dur
-    requests: ProcessRequests,
     state: ProcessState,
     last_frame: time::Instant,
     target_framerate: Option<time::Duration>, //comes down from the game's preference
-    
 }
-impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) -> ()> ProcessPortal<F> {
+impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()> ProcessPortal<F> {
     pub fn new(frame: F) -> Self {
-        let requests = ProcessRequests::default();
         let state = ProcessState::default();
         let last_frame = time::Instant::now();
         let target_framerate = None;
         Self {
             frame,
-            requests,
             state,
             last_frame,
             target_framerate,
@@ -55,10 +73,7 @@ impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) ->
             .with_title("atr-pips-2")
             .with_inner_size(dpi::LogicalSize::new(800, 600))
     }
-    pub fn resume_boot(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-    ) -> Option<ProcessState> {
+    pub fn resume_boot(&mut self, event_loop: &ActiveEventLoop) -> () {
         let window = event_loop.create_window(Self::window_attributes()).unwrap();
 
         let physical_size = window.inner_size();
@@ -73,30 +88,73 @@ impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) ->
             physical_size,
             monitor_framerate,
         };
-        
 
         //winit window is mut &self.
         let heap_window = sync::Arc::new(window);
 
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
-        Some(ProcessState::Woke(heap_window, display))
+        self.state = ProcessState::Woke(heap_window, display)
     }
-    pub fn resume_woke(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-    ) -> Option<ProcessState> {
-        None
+    pub fn resume_woke(&mut self, event_loop: &ActiveEventLoop) -> () {
+        let ProcessState::Woke(..) = self.state else {
+            return;
+        };
+        let ProcessState::Woke(window, info) = mem::take(&mut self.state) else {
+            panic!()
+        };
+
+        let heaped = Box::new(event_loop.owned_display_handle());
+        let desc = InstanceDescriptor {
+            ..InstanceDescriptor::new_with_display_handle(heaped)
+        };
+        let instance = Instance::new(desc);
+
+        let surface = instance
+            .create_surface(SurfaceTarget::from_window_without_display(window.clone()))
+            .unwrap();
+        let options = RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        };
+        
+        let m = async move |i: Instance, o: RequestAdapterOptions| {
+            let adapter = (i.request_adapter(&o).await).map_err(|e| Ok(e)) ?;
+            let device = (adapter.request_device(todo!()).await).map_err(|e| Err(e)) ?;
+            Ok((adapter, device.0))
+        };
+
+        let tail = m(instance.clone(), options);
+        self.state = ProcessState::Adapting(window, info, instance, Box::pin(tail), surface);
     }
+    pub fn resume_adapting(&mut self, _event_loop: &ActiveEventLoop) -> () {
+        let ProcessState::Adapting(_, _, _, a, ..) = &mut self.state else {
+            return;
+        };
+        let waker = Waker::noop();
+        let mut ctx = Context::from_waker(waker);
+        let std::task::Poll::Ready(adapter) = a.as_mut().poll(&mut ctx) else {
+            return;
+        };
+
+        let ProcessState::Adapting(w, ifn, is, _, s) = mem::take(&mut self.state) else {
+            panic!()
+        };
+        self.state = ProcessState::Adapted(w, ifn, is, adapter.unwrap(), s);
+    }
+    pub fn resume_adapted(&mut self, _event_loop: &ActiveEventLoop) -> () {}
 }
-impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) -> ()> winit::application::ApplicationHandler<ProcessState> for ProcessPortal<F> {
+
+impl<F: AsyncFnMut(GpuView, &ActiveEventLoop) -> ()>
+    winit::application::ApplicationHandler<ProcessState> for ProcessPortal<F>
+{
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         info!(".. resuming `ProcessPortal`");
 
-        if let Some(state) = match self.state {
+        match self.state {
             ProcessState::Boot => self.resume_boot(event_loop),
             ProcessState::Woke(..) => self.resume_woke(event_loop),
-        } {
-            self.state = state;
+            ProcessState::Adapting(..) => self.resume_adapting(event_loop),
+            ProcessState::Adapted(..) => self.resume_adapted(event_loop),
         }
     }
 
@@ -105,16 +163,27 @@ impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) ->
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         //ENTER-> we've finished pumping the event loop.
 
-        let ProcessState::Woke(window, info) = &self.state else {
+        let ProcessState::Adapted(window, display, instance, adapter, surface, device) =
+            &mut self.state
+        else {
             return;
         };
-        (self.frame)(gpu, event_loop); //ok YES make gpu sisters right now, because,
+        let view = GpuView {
+            display,
+            adapter,
+            instance,
+            surface,
+            device,
+        };
+        (self.frame)(view, event_loop); //ok YES make gpu sisters right now, because,
         //we don't want to funnel the ASYNC through into the solver level when we just
         //want to check for future completion each poll.
 
         let target_framerate = match &self.state {
             ProcessState::Boot => std::time::Duration::from_secs(1), //what to do on BOOT? cant eat CPU forever
-            ProcessState::Woke(_, display_information, ..) => {
+            ProcessState::Woke(_, display_information, ..)
+            | ProcessState::Adapting(_, display_information, ..)
+            | ProcessState::Adapted(_, display_information, ..) => {
                 display_information.monitor_framerate
             }
         };
@@ -141,9 +210,7 @@ impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) ->
             winit::event::WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
-            winit::event::WindowEvent::RedrawRequested => {
-                self.requests.redraw = true;
-            }
+            winit::event::WindowEvent::RedrawRequested => {}
 
             winit::event::WindowEvent::ActivationTokenDone { serial, token } => {}
             winit::event::WindowEvent::Resized(physical_size) => {}
@@ -214,11 +281,7 @@ impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) ->
     }
 
     //=========opt-ins=========//
-    fn new_events(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        cause: winit::event::StartCause,
-    ) {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: winit::event::StartCause) {
         let _ = (event_loop, cause);
     }
 

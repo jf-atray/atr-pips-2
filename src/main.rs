@@ -29,12 +29,12 @@ fn main() {
 
     let mut domain = Domain::new();
     
-    let mut user_handle = ProcessPortal::new(async move |window, info, event_loop| {
+    let mut user_handle = ProcessPortal::new(async move |mut gpu, event_loop| {
 
         //for now pass it down but eventually should make domain/app neighbours in memory not dependent
         
         
-        domain.solve_frame(window, info, event_loop).await;
+        domain.solve_frame(&mut gpu, event_loop).await;
         
         // completely fake work saturation
         thread::sleep(Duration::from_millis(10));

@@ -1,9 +1,7 @@
-use wgpu::{Adapter, Instance, Surface};
+use wgpu::{Adapter, Device, Instance, Queue, Surface, SurfaceTexture};
 
 //not always a real gpu of course
 #[derive(Debug)]
 pub struct Gpu {
-    pub instance: Instance,
-    pub adapter: Adapter,
-    pub surface: Surface<'static>,
+
 }

@@ -8,6 +8,7 @@ bumpalo = { version = "3.20.4", features = ["allocator_api", "collections", "ser
 glam = { version = "0.34.4", features = ["core-simd", "debug-glam-assert", "mint-05", "serde"] }
 log = { version = "0.4.35", features = ["serde", "std"] }
 mint = { version = "0.5.9", features = ["serde"] }
+pollster = "1.0.3"
 slotmap = { version = "1.1.1", features = ["serde", "unstable"] }
 smallvec = { version = "1.16.7", features = ["const_generics", "const_new", "serde", "specialization"] }
 wgpu = { version = "31.0.1", features = ["serde"] }
