@@ -27,15 +27,16 @@ pub struct DisplayInformation {
 }
 
 #[derive(Debug)]
-pub struct ProcessPortal<F: FnMut(&ActiveEventLoop) -> ()> {
+pub struct ProcessPortal<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) -> ()> {
     frame: F, //todo, who does the framerate throttling?
     //probs rename frame into more 'epsilon' name and assume becomes smallest possible dur
     requests: ProcessRequests,
     state: ProcessState,
     last_frame: time::Instant,
     target_framerate: Option<time::Duration>, //comes down from the game's preference
+    
 }
-impl<F: FnMut(&ActiveEventLoop) -> ()> ProcessPortal<F> {
+impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) -> ()> ProcessPortal<F> {
     pub fn new(frame: F) -> Self {
         let requests = ProcessRequests::default();
         let state = ProcessState::default();
@@ -72,6 +73,7 @@ impl<F: FnMut(&ActiveEventLoop) -> ()> ProcessPortal<F> {
             physical_size,
             monitor_framerate,
         };
+        
 
         //winit window is mut &self.
         let heap_window = sync::Arc::new(window);
@@ -86,7 +88,7 @@ impl<F: FnMut(&ActiveEventLoop) -> ()> ProcessPortal<F> {
         None
     }
 }
-impl<F: FnMut(&ActiveEventLoop) -> ()> winit::application::ApplicationHandler<ProcessState> for ProcessPortal<F> {
+impl<F: AsyncFnMut(&sync::Arc<Window>, &DisplayInformation, &ActiveEventLoop) -> ()> winit::application::ApplicationHandler<ProcessState> for ProcessPortal<F> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         info!(".. resuming `ProcessPortal`");
 
@@ -103,10 +105,12 @@ impl<F: FnMut(&ActiveEventLoop) -> ()> winit::application::ApplicationHandler<Pr
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         //ENTER-> we've finished pumping the event loop.
 
-        let ProcessState::Woke(..) = &self.state else {
+        let ProcessState::Woke(window, info) = &self.state else {
             return;
         };
-        (self.frame)(event_loop);
+        (self.frame)(gpu, event_loop); //ok YES make gpu sisters right now, because,
+        //we don't want to funnel the ASYNC through into the solver level when we just
+        //want to check for future completion each poll.
 
         let target_framerate = match &self.state {
             ProcessState::Boot => std::time::Duration::from_secs(1), //what to do on BOOT? cant eat CPU forever
@@ -218,8 +222,7 @@ impl<F: FnMut(&ActiveEventLoop) -> ()> winit::application::ApplicationHandler<Pr
         let _ = (event_loop, cause);
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: ProcessState) {
-        let _ = (event_loop);
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: ProcessState) {
         let old_state = mem::replace(&mut self.state, event);
         //just being explicit here, consider old window handles
         drop(old_state);
